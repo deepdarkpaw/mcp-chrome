@@ -208,12 +208,20 @@ export function clearGroupId(sessionId: string, windowId: number): void {
   schedulePersist();
 }
 
-/** Drop sessions idle for longer than `SESSION_IDLE_TTL_MS`. Returns the removed session ids. */
+/**
+ * Drop sessions idle for longer than `SESSION_IDLE_TTL_MS` together with their leases.
+ *
+ * This is the synchronous safety net used by `touchSession`; the full cleanup (tab groups, close
+ * policies) is done by `closeIdleSessions()` in lifecycle.ts before this ever triggers.
+ */
 export function sweepIdleSessions(now: number = Date.now()): string[] {
   const removed: string[] = [];
   for (const session of sessions.values()) {
     if (now - session.lastSeenAt <= SESSION_IDLE_TTL_MS) continue;
     sessions.delete(session.sessionId);
+    for (const [tabId, lease] of leases) {
+      if (lease.sessionId === session.sessionId) leases.delete(tabId);
+    }
     removed.push(session.sessionId);
   }
   if (removed.length > 0) {

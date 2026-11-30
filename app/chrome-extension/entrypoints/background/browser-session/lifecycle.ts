@@ -7,7 +7,7 @@
  */
 
 import type { CancelToolCallPayload, SessionClosedPayload } from 'chrome-mcp-shared';
-import { LOG_PREFIX, SESSION_CLOSE_TAB_POLICY } from './config';
+import { LOG_PREFIX, SESSION_CLOSE_TAB_POLICY, SESSION_IDLE_TTL_MS } from './config';
 import { cancelCall, cancelSessionCalls } from './call-registry';
 import {
   clearCurrentTabReferences,
@@ -120,6 +120,23 @@ export async function handleSessionClosed(payload: unknown): Promise<void> {
 
   await cleanupSessionTabs(session);
   removeSession(sessionId);
+}
+
+/**
+ * Close sessions that have been idle past `SESSION_IDLE_TTL_MS` with the normal `session_closed`
+ * cleanup (cancel calls, release leases, ungroup own tabs). Called opportunistically on every
+ * session call: service workers have no reliable long-lived timers.
+ */
+export async function closeIdleSessions(now: number = Date.now()): Promise<string[]> {
+  const idle = listSessions().filter((session) => now - session.lastSeenAt > SESSION_IDLE_TTL_MS);
+  for (const session of idle) {
+    console.info(`${LOG_PREFIX} closing idle session`, {
+      sessionId: session.sessionId,
+      idleMs: now - session.lastSeenAt,
+    });
+    await handleSessionClosed({ sessionId: session.sessionId, reason: 'idle_timeout' });
+  }
+  return idle.map((session) => session.sessionId);
 }
 
 /** Native port gone: treat every session as closed with the `release` policy. */

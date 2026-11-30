@@ -35,6 +35,7 @@ export type {
 export { dispatchSessionToolCall, createExecContext } from './dispatcher';
 export { resolveToolPolicy, TOOL_TAB_POLICY } from './tool-policy';
 export {
+  closeIdleSessions,
   handleCancelToolCall,
   handleSessionClosed,
   handleNativePortDisconnected,

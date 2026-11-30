@@ -15,10 +15,10 @@
 
 import { createErrorResponse } from '@/common/tool-handler';
 import type { ToolResult } from '@/common/tool-handler';
-import { formatSessionError } from 'chrome-mcp-shared';
 import type { ToolCallContext } from 'chrome-mcp-shared';
 import { ABORTED_CALL_LOCK_GRACE_MS, LOG_PREFIX } from './config';
 import { finishCall, registerCall } from './call-registry';
+import { closeIdleSessions } from './lifecycle';
 import {
   cancelledResult,
   executionFailureResult,
@@ -29,12 +29,7 @@ import {
 } from './errors';
 import { acquireLocks, releaseLocks, tabLockKey, warnLockAbandoned, windowLockKey } from './locks';
 import type { LockHandle } from './locks';
-import {
-  getLease,
-  getSession,
-  hydrateBrowserSessionStore,
-  touchSession,
-} from './session-store';
+import { getLease, getSession, hydrateBrowserSessionStore, touchSession } from './session-store';
 import { getEffectiveTabOwner, isLeaseAlive, isTabAvailableTo, touchLease } from './tab-lease';
 import { addTabToSessionGroup } from './tab-groups';
 import { claimTargetTab, resolveSessionWindowId, resolveTargetTab } from './tab-target';
@@ -248,7 +243,6 @@ function prepareCloseTabs(
   }
 
   args.tabIds = targets;
-  delete args.url;
   return { ok: true, lockKeys: tabLockKeys(targets) };
 }
 
@@ -280,6 +274,8 @@ export async function dispatchSessionToolCall(
 
   try {
     await hydrateBrowserSessionStore();
+    // Opportunistic idle cleanup: service workers cannot rely on long-lived timers.
+    await closeIdleSessions();
     const session = touchSession(ctx);
     const args: Record<string, unknown> = { ...(param.args ?? {}) };
     const policy = resolveToolPolicy(param.name, args);
@@ -354,9 +350,7 @@ export async function dispatchSessionToolCall(
       default: {
         // Unreachable: keeps the switch exhaustive without a runtime fallback.
         const exhaustive: never = policy;
-        return createErrorResponse(
-          formatSessionError('session_context_invalid', `Unsupported policy ${String(exhaustive)}`),
-        );
+        return createErrorResponse(`Unsupported tab policy: ${String(exhaustive)}`);
       }
     }
   } catch (error) {

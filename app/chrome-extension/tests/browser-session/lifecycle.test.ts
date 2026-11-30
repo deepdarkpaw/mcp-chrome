@@ -13,15 +13,20 @@ import {
   handleTabReplaced,
   initBrowserSessionLifecycle,
 } from '@/entrypoints/background/browser-session/lifecycle';
-import { LEASE_IDLE_TTL_MS } from '@/entrypoints/background/browser-session/config';
+import {
+  LEASE_IDLE_TTL_MS,
+  SESSION_IDLE_TTL_MS,
+} from '@/entrypoints/background/browser-session/config';
 import {
   getLease,
   getSession,
   putLease,
   setCurrentTab,
+  touchSession,
 } from '@/entrypoints/background/browser-session/session-store';
+import { claimTab } from '@/entrypoints/background/browser-session/tab-lease';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
-import { createContext, setupSessionHarness } from './helpers';
+import { createContext, seedSession, setupSessionHarness } from './helpers';
 import type { SessionTestHarness } from './helpers';
 
 const READ_PAGE = TOOL_NAMES.BROWSER.READ_PAGE;
@@ -145,6 +150,38 @@ describe('session_closed cleanup', () => {
     expect(getSession('sid-a')).toBeUndefined();
     expect(getSession('sid-b')).toBeUndefined();
     expect(harness.fake.removedTabIds).toEqual([]);
+  });
+});
+
+describe('idle sessions', () => {
+  it('closes a session idle past the TTL on the next call and releases only its leases', async () => {
+    const idleTab = harness.fake.addTab({ url: 'https://idle.example/', active: true });
+    const liveTab = harness.fake.addTab({ url: 'https://live.example/' });
+    idleTab.groupId = 4;
+    liveTab.groupId = 4;
+
+    seedSession('sid-live', { currentTabId: liveTab.id });
+    // Seed a session whose last activity is older than the idle TTL.
+    touchSession(
+      { sessionId: 'sid-idle', callId: 'seed-idle' },
+      Date.now() - SESSION_IDLE_TTL_MS - 60_000,
+    );
+    claimTab('sid-idle', idleTab.id, { created: false });
+    setCurrentTab('sid-idle', idleTab.id);
+
+    await dispatchSessionToolCall(
+      { name: READ_PAGE, args: {} },
+      createContext('sid-live'),
+      harness.tools.lookup,
+    );
+
+    expect(getSession('sid-idle')).toBeUndefined();
+    expect(getLease(idleTab.id)).toBeUndefined();
+    expect(harness.fake.ungroupCalls.flat()).toContain(idleTab.id);
+    // The tab itself stays open (release policy) and the live session is untouched.
+    expect(harness.fake.tabs.has(idleTab.id)).toBe(true);
+    expect(getLease(liveTab.id)?.sessionId).toBe('sid-live');
+    expect(getSession('sid-live')?.currentTabId).toBe(liveTab.id);
   });
 });
 
