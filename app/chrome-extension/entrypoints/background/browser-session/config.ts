@@ -29,10 +29,22 @@ export const ENABLE_SESSION_TAB_GROUPS = true;
 export const SESSION_CLOSE_TAB_POLICY: SessionCloseTabPolicy = 'release';
 
 /**
- * How long a lock is still held after a cancelled call returned `[cancelled]` to the client.
+ * How long a cancelled call returned `[cancelled]` to the client.
  * Keeps a zombie tool run from interleaving with the next command on the same tab/window.
  */
 export const ABORTED_CALL_LOCK_GRACE_MS = 30_000;
+
+/**
+ * How long a session closed by the native host is remembered as "do not resurrect".
+ *
+ * `session_closed` can arrive while a call of that session is still awaiting something inside the
+ * dispatcher. Without a tombstone the late call would re-create session state and leases for a
+ * session that no longer exists, blocking other sessions until the lease TTL expires.
+ */
+export const CLOSED_SESSION_TOMBSTONE_TTL_MS = 5 * 60_000;
+
+/** Upper bound of remembered closed sessions (oldest tombstone is dropped first). */
+export const MAX_CLOSED_SESSION_TOMBSTONES = 256;
 
 /** chrome.storage.session key holding the persisted sessions/leases snapshot. */
 export const STORAGE_KEY = 'mcp.browserSessions.v1';

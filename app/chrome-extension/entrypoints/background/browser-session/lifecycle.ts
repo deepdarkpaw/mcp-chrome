@@ -26,6 +26,7 @@ import {
   releaseTabLease,
 } from './tab-lease';
 import { ungroupSessionTabs } from './tab-groups';
+import { markSessionClosed } from './closed-sessions';
 import type { BrowserSessionState } from './types';
 
 /** `chrome.tabs.remove` that tolerates already-closed tabs. */
@@ -99,16 +100,22 @@ export async function cleanupSessionTabs(
   }
 }
 
-/** Handle a native `session_closed` message (fire-and-forget, no reply). */
-export async function handleSessionClosed(payload: unknown): Promise<void> {
-  const parsed = payload as Partial<SessionClosedPayload> | undefined;
-  if (!parsed || typeof parsed.sessionId !== 'string' || parsed.sessionId.length === 0) {
-    console.warn(`${LOG_PREFIX} invalid session_closed payload`, { payload });
-    return;
+/**
+ * Close one session: cancel its in-flight calls, clean its tabs, drop its state.
+ *
+ * `tombstone` must only be set for `session_closed` messages coming from the native host: a late
+ * call of that session must never resurrect it. Idle cleanup and native port disconnects do not
+ * tombstone, so a future session with the same id can be created normally.
+ */
+async function closeSession(
+  sessionId: string,
+  reason: SessionClosedPayload['reason'],
+  options: { tombstone: boolean },
+): Promise<void> {
+  if (options.tombstone) {
+    // Registered before cancelling so a call resuming from an await sees it immediately.
+    markSessionClosed(sessionId, reason);
   }
-
-  const sessionId = parsed.sessionId;
-  console.info(`${LOG_PREFIX} session closed`, { sessionId, reason: parsed.reason });
 
   cancelSessionCalls(sessionId, 'session_closed');
 
@@ -122,19 +129,45 @@ export async function handleSessionClosed(payload: unknown): Promise<void> {
   removeSession(sessionId);
 }
 
+/** Handle a native `session_closed` message (fire-and-forget, no reply). */
+export async function handleSessionClosed(payload: unknown): Promise<void> {
+  const parsed = payload as Partial<SessionClosedPayload> | undefined;
+  if (!parsed || typeof parsed.sessionId !== 'string' || parsed.sessionId.length === 0) {
+    console.warn(`${LOG_PREFIX} invalid session_closed payload`, { payload });
+    return;
+  }
+
+  console.info(`${LOG_PREFIX} session closed`, {
+    sessionId: parsed.sessionId,
+    reason: parsed.reason,
+  });
+  await closeSession(parsed.sessionId, parsed.reason ?? 'client_delete', { tombstone: true });
+}
+
 /**
  * Close sessions that have been idle past `SESSION_IDLE_TTL_MS` with the normal `session_closed`
  * cleanup (cancel calls, release leases, ungroup own tabs). Called opportunistically on every
  * session call: service workers have no reliable long-lived timers.
+ *
+ * `exceptSessionId` is the session issuing the current call; it is being refreshed right now and
+ * must never be closed (nor have its calls cancelled) by its own cleanup pass.
  */
-export async function closeIdleSessions(now: number = Date.now()): Promise<string[]> {
-  const idle = listSessions().filter((session) => now - session.lastSeenAt > SESSION_IDLE_TTL_MS);
+export async function closeIdleSessions(
+  now: number = Date.now(),
+  options: { exceptSessionId?: string } = {},
+): Promise<string[]> {
+  const idle = listSessions().filter(
+    (session) =>
+      session.sessionId !== options.exceptSessionId &&
+      now - session.lastSeenAt > SESSION_IDLE_TTL_MS,
+  );
   for (const session of idle) {
     console.info(`${LOG_PREFIX} closing idle session`, {
       sessionId: session.sessionId,
       idleMs: now - session.lastSeenAt,
     });
-    await handleSessionClosed({ sessionId: session.sessionId, reason: 'idle_timeout' });
+    // Idle cleanup never tombstones: the same session id may legitimately come back.
+    await closeSession(session.sessionId, 'idle_timeout', { tombstone: false });
   }
   return idle.map((session) => session.sessionId);
 }
@@ -150,7 +183,8 @@ export async function handleNativePortDisconnected(
     reason,
   });
   for (const session of sessions) {
-    await handleSessionClosed({ sessionId: session.sessionId, reason });
+    // No tombstone: a reconnected native host may re-open sessions with the same ids.
+    await closeSession(session.sessionId, reason, { tombstone: false });
   }
 }
 

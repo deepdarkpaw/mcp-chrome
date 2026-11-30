@@ -18,8 +18,10 @@ import type { ToolResult } from '@/common/tool-handler';
 import type { ToolCallContext } from 'chrome-mcp-shared';
 import { ABORTED_CALL_LOCK_GRACE_MS, LOG_PREFIX } from './config';
 import { finishCall, registerCall } from './call-registry';
+import { isSessionClosed } from './closed-sessions';
 import { closeIdleSessions } from './lifecycle';
 import {
+  abortReason,
   cancelledResult,
   executionFailureResult,
   invalidContextResult,
@@ -43,10 +45,16 @@ export interface DispatchToolCallParam {
   args?: Record<string, unknown> | null;
 }
 
-/** Reason extracted from an aborted signal (`AbortController.abort(reason)`). */
-function abortReason(signal: AbortSignal): string {
-  const reason = signal.reason;
-  return typeof reason === 'string' && reason.length > 0 ? reason : 'cancelled';
+/**
+ * Why a session call must stop, or `null` when it may continue.
+ *
+ * Checked after every await: a `session_closed` (or `cancel_tool_call`) may land while the call is
+ * waiting, and continuing would create sessions, leases or current-tab pointers for a dead call.
+ */
+function cancellationReason(context: ToolCallContext, signal: AbortSignal): string | null {
+  if (signal.aborted) return abortReason(signal);
+  if (isSessionClosed(context.sessionId)) return 'session_closed';
+  return null;
 }
 
 /**
@@ -62,8 +70,21 @@ export function createExecContext(
 
   const claim = async (tab: chrome.tabs.Tab, created: boolean): Promise<void> => {
     if (typeof tab?.id !== 'number') return;
+    // A tool may finish (or report a created tab) after its call was cancelled / its session was
+    // closed. Never write leases or current-tab pointers in that case.
+    const reason = cancellationReason(context, signal);
+    if (reason) {
+      console.info(`${LOG_PREFIX} ignoring tab claim of a finished call`, {
+        sessionId,
+        callId: context.callId,
+        tabId: tab.id,
+        created,
+        reason,
+      });
+      return;
+    }
     const current = getSession(sessionId) ?? session;
-    const claimed = await claimTargetTab(current, tab, context, { created });
+    const claimed = await claimTargetTab(current, tab, context, { created, signal });
     if (!claimed.ok) {
       console.warn(`${LOG_PREFIX} could not claim tab used by tool`, {
         sessionId,
@@ -89,7 +110,8 @@ export function createExecContext(
     signal,
     onTabCreated: (tab) => claim(tab, true),
     onTabUsed: (tab) => claim(tab, false),
-    isTabAvailable: (tabId) => isTabAvailableTo(sessionId, tabId),
+    // A closed session must not reuse (or steal) any tab: report everything as unavailable.
+    isTabAvailable: (tabId) => !isSessionClosed(sessionId) && isTabAvailableTo(sessionId, tabId),
     describeTabOwner: (tabId) => {
       const owner = getEffectiveTabOwner(tabId);
       if (!owner) return null;
@@ -149,6 +171,19 @@ async function runWithLocks(options: RunOptions): Promise<ToolResult> {
       lockKeys,
     });
     return cancelledResult(abortReason(signal));
+  }
+
+  // Cancellation may have happened while this call was queued for the locks.
+  const reasonAfterLocks = cancellationReason(execCtx, signal);
+  if (reasonAfterLocks) {
+    releaseLocks(handles);
+    console.info(`${LOG_PREFIX} call cancelled before execution`, {
+      sessionId: execCtx.sessionId,
+      callId: execCtx.callId,
+      reason: reasonAfterLocks,
+      lockKeys,
+    });
+    return cancelledResult(reasonAfterLocks);
   }
 
   const execPromise: Promise<ToolResult> = Promise.resolve().then(() =>
@@ -263,6 +298,16 @@ export async function dispatchSessionToolCall(
   }
   const ctx = context as ToolCallContext;
 
+  // A late call of a session the native host already closed must not create any state.
+  if (isSessionClosed(ctx.sessionId)) {
+    console.info(`${LOG_PREFIX} rejecting call for a closed session`, {
+      tool: param.name,
+      sessionId: ctx.sessionId,
+      callId: ctx.callId,
+    });
+    return cancelledResult('session_closed');
+  }
+
   const tool = lookup(param.name);
   if (!tool) {
     return createErrorResponse(`Tool ${param.name} not found`);
@@ -274,8 +319,15 @@ export async function dispatchSessionToolCall(
 
   try {
     await hydrateBrowserSessionStore();
+    const afterHydrate = cancellationReason(ctx, signal);
+    if (afterHydrate) return cancelledResult(afterHydrate);
+
     // Opportunistic idle cleanup: service workers cannot rely on long-lived timers.
-    await closeIdleSessions();
+    // The calling session is exempt: it is alive (this call proves it) and is refreshed below.
+    await closeIdleSessions(Date.now(), { exceptSessionId: ctx.sessionId });
+    const afterIdleSweep = cancellationReason(ctx, signal);
+    if (afterIdleSweep) return cancelledResult(afterIdleSweep);
+
     const session = touchSession(ctx);
     const args: Record<string, unknown> = { ...(param.args ?? {}) };
     const policy = resolveToolPolicy(param.name, args);
@@ -297,7 +349,7 @@ export async function dispatchSessionToolCall(
 
       case 'tab':
       case 'tab_focus': {
-        const target = await resolveTargetTab(session, args, ctx);
+        const target = await resolveTargetTab(session, args, ctx, Date.now(), signal);
         if (!target.ok) return target.result;
         args.tabId = target.tabId;
         const lockKeys = tabLockKeys([target.tabId]);
@@ -308,7 +360,7 @@ export async function dispatchSessionToolCall(
       }
 
       case 'switch_tab': {
-        const target = await resolveTargetTab(session, args, ctx);
+        const target = await resolveTargetTab(session, args, ctx, Date.now(), signal);
         if (!target.ok) return target.result;
         args.tabId = target.tabId;
         if (typeof args.windowId !== 'number') args.windowId = target.windowId;
@@ -323,7 +375,7 @@ export async function dispatchSessionToolCall(
 
         if (typeof explicitTabId === 'number' || historyOnly) {
           // Refresh / history / explicit tab: resolve exactly like a `tab` call.
-          const target = await resolveTargetTab(session, args, ctx);
+          const target = await resolveTargetTab(session, args, ctx, Date.now(), signal);
           if (!target.ok) return target.result;
           args.tabId = target.tabId;
           const lockKeys = tabLockKeys([target.tabId]);
@@ -363,10 +415,13 @@ export async function dispatchSessionToolCall(
     return executionFailureResult(error);
   } finally {
     finishCall(ctx.callId);
-    // Touch the current tab so an actively driven tab never expires mid-session.
-    const state = getSession(ctx.sessionId);
-    if (typeof state?.currentTabId === 'number') {
-      touchLease(ctx.sessionId, state.currentTabId, { callId: ctx.callId, turnId: ctx.turnId });
+    // Touch the current tab so an actively driven tab never expires mid-session. A closed session
+    // is skipped: its leases are being released by the cleanup and must not be refreshed.
+    if (!isSessionClosed(ctx.sessionId)) {
+      const state = getSession(ctx.sessionId);
+      if (typeof state?.currentTabId === 'number') {
+        touchLease(ctx.sessionId, state.currentTabId, { callId: ctx.callId, turnId: ctx.turnId });
+      }
     }
   }
 }

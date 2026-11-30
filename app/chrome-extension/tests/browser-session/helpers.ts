@@ -15,6 +15,7 @@ import {
 } from '@/entrypoints/background/browser-session/session-store';
 import { claimTab } from '@/entrypoints/background/browser-session/tab-lease';
 import { resetCallRegistry } from '@/entrypoints/background/browser-session/call-registry';
+import { resetClosedSessions } from '@/entrypoints/background/browser-session/closed-sessions';
 import { resetBrowserSessionLifecycle } from '@/entrypoints/background/browser-session/lifecycle';
 import type {
   DispatchableTool,
@@ -46,6 +47,7 @@ export function setupSessionHarness(): SessionTestHarness {
   resetBrowserSessionStore();
   resetKeyedLocks();
   resetCallRegistry();
+  resetClosedSessions();
   resetBrowserSessionLifecycle();
   return { fake, tools: createFakeToolRegistry() };
 }

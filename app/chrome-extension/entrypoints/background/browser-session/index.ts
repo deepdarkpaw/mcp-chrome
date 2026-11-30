@@ -12,8 +12,10 @@
 
 export {
   ABORTED_CALL_LOCK_GRACE_MS,
+  CLOSED_SESSION_TOMBSTONE_TTL_MS,
   ENABLE_SESSION_TAB_GROUPS,
   LEASE_IDLE_TTL_MS,
+  MAX_CLOSED_SESSION_TOMBSTONES,
   MAX_INFLIGHT_CALLS,
   MAX_LEASES,
   MAX_SESSIONS,
@@ -62,5 +64,11 @@ export {
   hydrateBrowserSessionStore,
 } from './session-store';
 export { cancelCall, cancelSessionCalls, inflightCount } from './call-registry';
+export {
+  closedSessionCount,
+  isSessionClosed,
+  markSessionClosed,
+  resetClosedSessions,
+} from './closed-sessions';
 export { resetKeyedLocks, lockQueueLength, tabLockKey, windowLockKey } from './locks';
 export { sessionGroupTitle, sessionGroupColor } from './tab-groups';

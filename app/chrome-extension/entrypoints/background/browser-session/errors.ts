@@ -54,6 +54,12 @@ export function cancelledResult(reason: string): ToolResult {
   return sessionError('cancelled', `Tool call cancelled (${reason}).`);
 }
 
+/** Reason carried by an aborted signal (`AbortController.abort(reason)`), with a safe default. */
+export function abortReason(signal: AbortSignal | undefined): string {
+  const reason = signal?.reason;
+  return typeof reason === 'string' && reason.length > 0 ? reason : 'cancelled';
+}
+
 /** `[tab_not_found]` result. */
 export function tabNotFoundResult(tabId: number | undefined, detail?: string): ToolResult {
   const suffix = detail ? ` ${detail}` : '';

@@ -134,12 +134,13 @@ export function sessionCount(): number {
 /**
  * Touch (or create) the session described by `context`.
  * Runs the idle sweep first so long-lived service workers cannot accumulate dead sessions.
+ * The calling session itself is exempt: it is being refreshed by this very call.
  */
 export function touchSession(
   context: ToolCallContext,
   now: number = Date.now(),
 ): BrowserSessionState {
-  sweepIdleSessions(now);
+  sweepIdleSessions(now, context.sessionId);
   let session = sessions.get(context.sessionId);
   if (!session) {
     session = {
@@ -213,10 +214,15 @@ export function clearGroupId(sessionId: string, windowId: number): void {
  *
  * This is the synchronous safety net used by `touchSession`; the full cleanup (tab groups, close
  * policies) is done by `closeIdleSessions()` in lifecycle.ts before this ever triggers.
+ *
+ * `exceptSessionId` protects the caller: an MCP session can stay alive for hours through
+ * non-tool traffic (tools/list, pings) while its `lastSeenAt` in this extension is old, so the
+ * session issuing the current call must never be swept.
  */
-export function sweepIdleSessions(now: number = Date.now()): string[] {
+export function sweepIdleSessions(now: number = Date.now(), exceptSessionId?: string): string[] {
   const removed: string[] = [];
   for (const session of sessions.values()) {
+    if (session.sessionId === exceptSessionId) continue;
     if (now - session.lastSeenAt <= SESSION_IDLE_TTL_MS) continue;
     sessions.delete(session.sessionId);
     for (const [tabId, lease] of leases) {

@@ -183,6 +183,34 @@ describe('idle sessions', () => {
     expect(getLease(liveTab.id)?.sessionId).toBe('sid-live');
     expect(getSession('sid-live')?.currentTabId).toBe(liveTab.id);
   });
+
+  it('never closes or cancels the session that is currently calling', async () => {
+    const callerTab = harness.fake.addTab({ url: 'https://caller.example/', active: true });
+    const idleTab = harness.fake.addTab({ url: 'https://idle.example/' });
+    seedSession('sid-caller', { currentTabId: callerTab.id });
+    seedSession('sid-idle', { currentTabId: idleTab.id });
+
+    // Age both sessions past the idle TTL. The store keeps live objects, so mutate them directly:
+    // going through `touchSession` would sweep the other session first.
+    const past = Date.now() - SESSION_IDLE_TTL_MS - 60_000;
+    getSession('sid-caller')!.lastSeenAt = past;
+    getSession('sid-idle')!.lastSeenAt = past;
+
+    const result = await dispatchSessionToolCall(
+      { name: READ_PAGE, args: {} },
+      createContext('sid-caller'),
+      harness.tools.lookup,
+    );
+
+    // The caller keeps working with its lease and current tab...
+    expect(result.isError).toBe(false);
+    expect(harness.tools.invocations.at(-1)!.args.tabId).toBe(callerTab.id);
+    expect(getSession('sid-caller')?.currentTabId).toBe(callerTab.id);
+    expect(getLease(callerTab.id)?.sessionId).toBe('sid-caller');
+    // ...while the genuinely idle session is cleaned up.
+    expect(getSession('sid-idle')).toBeUndefined();
+    expect(getLease(idleTab.id)).toBeUndefined();
+  });
 });
 
 describe('tab events', () => {

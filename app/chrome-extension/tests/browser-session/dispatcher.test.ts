@@ -170,6 +170,68 @@ describe('session tab resolution', () => {
     expect(text).toContain('chrome_navigate');
   });
 
+  it('reports ownership_conflict instead of falling back when the current tab was taken over', async () => {
+    const tabA = harness.fake.addTab({ url: 'https://a.example/', active: true });
+    const userTab = harness.fake.addTab({ url: 'https://user.example/' });
+    const sessionA = createContext('sid-a');
+    const sessionB = createContext('sid-b');
+
+    await dispatchSessionToolCall({ name: READ_PAGE, args: {} }, sessionA, harness.tools.lookup);
+    expect(getSession('sid-a')?.currentTabId).toBe(tabA.id);
+
+    // B takes the tab over once A's lease went idle.
+    expireLease(tabA.id);
+    const takeover = await dispatchSessionToolCall(
+      { name: READ_PAGE, args: { tabId: tabA.id } },
+      sessionB,
+      harness.tools.lookup,
+    );
+    expect(takeover.isError).toBe(false);
+
+    // The focused window's active tab is now the user's own, unowned tab.
+    harness.fake.setActiveTab(userTab.id);
+    const invocationsBefore = harness.tools.invocations.length;
+
+    const result = await dispatchSessionToolCall(
+      { name: READ_PAGE, args: {} },
+      sessionA,
+      harness.tools.lookup,
+    );
+
+    expect(result.isError).toBe(true);
+    const text = expectErrorCode(result, 'ownership_conflict');
+    expect(text).toContain('taken over from session sid-a');
+    // No silent fallback: the tool never ran and the user's tab was neither claimed nor used.
+    expect(harness.tools.invocations.length).toBe(invocationsBefore);
+    expect(getSession('sid-a')?.currentTabId).toBe(tabA.id);
+    expect(getLease(userTab.id)).toBeUndefined();
+  });
+
+  it('falls back to the window active tab when the session current tab was closed', async () => {
+    const tabA = harness.fake.addTab({ url: 'https://a.example/', active: true });
+    const otherTab = harness.fake.addTab({ url: 'https://other.example/' });
+    const sessionA = createContext('sid-a');
+
+    await dispatchSessionToolCall({ name: READ_PAGE, args: {} }, sessionA, harness.tools.lookup);
+    expect(getSession('sid-a')?.currentTabId).toBe(tabA.id);
+
+    // Remove the tab without firing tabs.onRemoved (simulates a missed event), so the session
+    // keeps a stale currentTabId and the resolution path itself must detect the closed tab.
+    harness.fake.tabs.delete(tabA.id);
+    harness.fake.setActiveTab(otherTab.id);
+
+    const result = await dispatchSessionToolCall(
+      { name: READ_PAGE, args: {} },
+      sessionA,
+      harness.tools.lookup,
+    );
+
+    expect(result.isError).toBe(false);
+    expect(harness.tools.invocations.at(-1)!.args.tabId).toBe(otherTab.id);
+    expect(getSession('sid-a')?.currentTabId).toBe(otherTab.id);
+    expect(getLease(otherTab.id)?.sessionId).toBe('sid-a');
+  });
+
   it('applies the same ownership rule to navigate with an explicit tabId', async () => {
     const tabA = harness.fake.addTab({ url: 'https://a.example/', active: true });
     const sessionA = createContext('sid-a');
