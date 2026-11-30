@@ -47,3 +47,40 @@ CLAUDE.md
 
 .docs/
 .claude/
+
+# ------------------------------------------------------------
+# Local workspace baseline (agent workflow)
+# ------------------------------------------------------------
+# Release artifacts / compiled binaries
+release/
+*.exe
+*.dll
+*.so
+*.dylib
+*.bin
+
+# Scratch / temporary test outputs
+.tmp/
+.worktree/
+
+# Hidden directories (keep tracked repo tooling dirs)
+.*/
+!.github/
+!.husky/
+!.vscode/
+
+# Local docs (PRD.md / ARD.md etc.); README stays tracked
+*.md
+!README.md
+
+# Go / Python caches, virtual environments, build outputs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+target/
+
+# OS junk
+Thumbs.db
+desktop.ini
