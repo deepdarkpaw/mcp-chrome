@@ -53,6 +53,8 @@ export default defineConfig({
       'storage',
       'declarativeNetRequest',
       'alarms',
+      // Managed per-session tab groups (browser session isolation)
+      'tabGroups',
       // Allow programmatic control of Chrome Side Panel
       'sidePanel',
     ],

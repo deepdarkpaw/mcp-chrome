@@ -1,4 +1,5 @@
 import { initNativeHostListener } from './native-host';
+import { initBrowserSessionLifecycle } from './browser-session';
 import {
   initSemanticSimilarityListener,
   initializeSemanticEngineIfCached,
@@ -37,6 +38,8 @@ export default defineBackground(() => {
   });
 
   // Initialize core services
+  // Browser sessions: restores persisted leases on SW start and keeps them in sync with tab events.
+  initBrowserSessionLifecycle();
   initNativeHostListener();
   initSemanticSimilarityListener();
   initStorageManagerListener();

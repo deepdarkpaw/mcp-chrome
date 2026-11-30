@@ -1,15 +1,19 @@
 import { ToolExecutor } from '@/common/tool-handler';
 import type { ToolResult } from '@/common/tool-handler';
+import type { ToolExecutionContext } from '../browser-session/types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
 
 const PING_TIMEOUT_MS = 300;
 
 /**
  * Base class for browser tool executors
+ *
+ * `execCtx` is only provided for MCP session calls (see `browser-session/dispatcher.ts`). Legacy
+ * callers leave it `undefined`, so tool code must treat every use as optional.
  */
 export abstract class BaseBrowserToolExecutor implements ToolExecutor {
   abstract name: string;
-  abstract execute(args: any): Promise<ToolResult>;
+  abstract execute(args: any, execCtx?: ToolExecutionContext): Promise<ToolResult>;
 
   /**
    * Inject content script into tab

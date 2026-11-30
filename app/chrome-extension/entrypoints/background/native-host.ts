@@ -2,6 +2,11 @@ import { NativeMessageType } from 'chrome-mcp-shared';
 import { BACKGROUND_MESSAGE_TYPES } from '@/common/message-types';
 import { NATIVE_HOST, STORAGE_KEYS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '@/common/constants';
 import { handleCallTool } from './tools';
+import {
+  handleCancelToolCall,
+  handleSessionClosed,
+  handleNativePortDisconnected,
+} from './browser-session';
 import { listPublished, getFlow } from './record-replay/flow-store';
 import { acquireKeepalive } from './keepalive-manager';
 
@@ -356,10 +361,16 @@ export function connectNativeHost(port: number = NATIVE_HOST.DEFAULT_PORT): bool
             data: requestPayload,
           },
         });
+      } else if (message.type === NativeMessageType.CANCEL_TOOL_CALL) {
+        // Fire-and-forget: no requestId, no reply.
+        handleCancelToolCall(message.payload);
+      } else if (message.type === NativeMessageType.SESSION_CLOSED) {
+        // Fire-and-forget: cancels in-flight calls and cleans up only this session's tabs.
+        void handleSessionClosed(message.payload);
       } else if (message.type === NativeMessageType.CALL_TOOL && message.requestId) {
         const requestId = message.requestId;
         try {
-          const result = await handleCallTool(message.payload);
+          const result = await handleCallTool(message.payload, message.payload?.context);
           nativePort?.postMessage({
             responseToRequestId: requestId,
             payload: {
@@ -440,6 +451,10 @@ export function connectNativeHost(port: number = NATIVE_HOST.DEFAULT_PORT): bool
     nativePort.onDisconnect.addListener(() => {
       console.warn(ERROR_MESSAGES.NATIVE_DISCONNECTED, chrome.runtime.lastError);
       nativePort = null;
+
+      // Native host gone: every MCP session is gone with it. Release (never close) their tabs so
+      // nothing is left locked, and never touch tabs that belong to nobody or were taken over.
+      void handleNativePortDisconnected();
 
       // Mark server as stopped since native host disconnection means server is down
       void markServerStopped('native_port_disconnected');

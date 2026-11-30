@@ -3,6 +3,7 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import { consoleBuffer, BufferedConsoleMessage, BufferedConsoleException } from './console-buffer';
+import type { ToolExecutionContext } from '../../browser-session/types';
 
 const DEFAULT_MAX_MESSAGES = 100;
 
@@ -142,7 +143,7 @@ function formatDebuggerConflictMessage(tabId: number, originalMessage: string): 
 class ConsoleTool extends BaseBrowserToolExecutor {
   name = TOOL_NAMES.BROWSER.CONSOLE;
 
-  async execute(args: ConsoleToolParams): Promise<ToolResult> {
+  async execute(args: ConsoleToolParams, execCtx?: ToolExecutionContext): Promise<ToolResult> {
     const {
       url,
       tabId,
@@ -178,8 +179,8 @@ class ConsoleTool extends BaseBrowserToolExecutor {
         if (!t?.id) return createErrorResponse('Failed to identify target tab.');
         targetTab = t;
       } else if (url) {
-        // Navigate to the specified URL
-        targetTab = await this.navigateToUrl(url, background === true, windowId);
+        // Navigate to the specified URL (session mode only reuses tabs it owns)
+        targetTab = await this.navigateToUrl(url, background === true, windowId, execCtx);
       } else {
         // Use current active tab
         const [activeTab] =
@@ -312,23 +313,30 @@ class ConsoleTool extends BaseBrowserToolExecutor {
     url: string,
     background = false,
     windowId?: number,
+    execCtx?: ToolExecutionContext,
   ): Promise<chrome.tabs.Tab> {
-    // Check if URL is already open
+    // Check if URL is already open. In session mode only this session's (or unowned) tabs may be
+    // reused: another session's tab with the same URL must not be hijacked.
     const existingTabs = await chrome.tabs.query({ url });
+    const reusableTabs = execCtx
+      ? existingTabs.filter((tab) => typeof tab.id !== 'number' || execCtx.isTabAvailable(tab.id))
+      : existingTabs;
 
-    if (existingTabs.length > 0 && existingTabs[0]?.id) {
-      const tab = existingTabs[0];
+    if (reusableTabs.length > 0 && reusableTabs[0]?.id) {
+      const tab = reusableTabs[0];
       if (!background) {
         // Activate the existing tab
         await chrome.tabs.update(tab.id!, { active: true });
         await chrome.windows.update(tab.windowId, { focused: true });
       }
+      await execCtx?.onTabUsed?.(tab);
       return tab;
     } else {
       // Create new tab with the URL
       const createInfo: chrome.tabs.CreateProperties = { url, active: background ? false : true };
       if (typeof windowId === 'number') createInfo.windowId = windowId;
       const newTab = await chrome.tabs.create(createInfo);
+      await execCtx?.onTabCreated?.(newTab);
       // Wait for tab to be ready
       await this.waitForTabReady(newTab.id!);
       return newTab;

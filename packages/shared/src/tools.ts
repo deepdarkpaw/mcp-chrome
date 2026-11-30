@@ -181,7 +181,8 @@ export const TOOL_SCHEMAS: Tool[] = [
         },
         tabId: {
           type: 'number',
-          description: 'Target an existing tab by ID (default: active tab).',
+          description:
+            'Target an existing tab by ID (default: the current tab of this MCP session).',
         },
         windowId: {
           type: 'number',
@@ -198,7 +199,10 @@ export const TOOL_SCHEMAS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'Target tab ID (default: active tab)' },
+        tabId: {
+          type: 'number',
+          description: 'Target tab ID (default: the current tab of this MCP session)',
+        },
         background: {
           type: 'boolean',
           description:
@@ -455,7 +459,8 @@ export const TOOL_SCHEMAS: Tool[] = [
         selector: { type: 'string', description: 'CSS selector for element to screenshot' },
         tabId: {
           type: 'number',
-          description: 'Target tab ID to capture from (default: active tab).',
+          description:
+            'Target tab ID to capture from (default: the current tab of this MCP session).',
         },
         windowId: {
           type: 'number',
@@ -495,7 +500,8 @@ export const TOOL_SCHEMAS: Tool[] = [
         tabIds: {
           type: 'array',
           items: { type: 'number' },
-          description: 'Array of tab IDs to close. If not provided, will close the active tab.',
+          description:
+            'Array of tab IDs to close. If not provided, will close the current tab of this MCP session.',
         },
         url: {
           type: 'string',
@@ -531,11 +537,13 @@ export const TOOL_SCHEMAS: Tool[] = [
       properties: {
         url: {
           type: 'string',
-          description: 'URL to fetch content from. If not provided, uses the current active tab',
+          description:
+            'URL to fetch content from. If not provided, uses the current tab of this MCP session',
         },
         tabId: {
           type: 'number',
-          description: 'Target an existing tab by ID (default: active tab).',
+          description:
+            'Target an existing tab by ID (default: the current tab of this MCP session).',
         },
         background: {
           type: 'boolean',
@@ -616,7 +624,7 @@ export const TOOL_SCHEMAS: Tool[] = [
         url: {
           type: 'string',
           description:
-            'URL to capture network requests from. For action="start". If not provided, uses the current active tab.',
+            'URL to capture network requests from. For action="start". If not provided, uses the current tab of this MCP session.',
         },
         maxCaptureTime: {
           type: 'number',
@@ -714,7 +722,8 @@ export const TOOL_SCHEMAS: Tool[] = [
       properties: {
         url: {
           type: 'string',
-          description: 'URL to bookmark. If not provided, uses the current active tab URL.',
+          description:
+            'URL to bookmark. If not provided, uses the current tab URL of this MCP session.',
         },
         title: {
           type: 'string',
@@ -848,7 +857,7 @@ export const TOOL_SCHEMAS: Tool[] = [
         },
         tabId: {
           type: 'number',
-          description: 'Target tab ID. If omitted, uses the current active tab.',
+          description: 'Target tab ID. If omitted, uses the current tab of this MCP session.',
         },
         timeoutMs: {
           type: 'number',
@@ -921,7 +930,7 @@ export const TOOL_SCHEMAS: Tool[] = [
         },
         tabId: {
           type: 'number',
-          description: 'Target tab ID. If omitted, uses the current active tab.',
+          description: 'Target tab ID. If omitted, uses the current tab of this MCP session.',
         },
         windowId: {
           type: 'number',
@@ -962,7 +971,7 @@ export const TOOL_SCHEMAS: Tool[] = [
         },
         tabId: {
           type: 'number',
-          description: 'Target tab ID. If omitted, uses the current active tab.',
+          description: 'Target tab ID. If omitted, uses the current tab of this MCP session.',
         },
         windowId: {
           type: 'number',
@@ -1017,7 +1026,7 @@ export const TOOL_SCHEMAS: Tool[] = [
         },
         tabId: {
           type: 'number',
-          description: 'Target tab ID. If omitted, uses the current active tab.',
+          description: 'Target tab ID. If omitted, uses the current tab of this MCP session.',
         },
         windowId: {
           type: 'number',
@@ -1054,7 +1063,7 @@ export const TOOL_SCHEMAS: Tool[] = [
         },
         tabId: {
           type: 'number',
-          description: 'Target tab ID. If omitted, uses the current active tab.',
+          description: 'Target tab ID. If omitted, uses the current tab of this MCP session.',
         },
         windowId: {
           type: 'number',
@@ -1078,11 +1087,12 @@ export const TOOL_SCHEMAS: Tool[] = [
         url: {
           type: 'string',
           description:
-            'URL to navigate to and capture console from. If not provided, uses the current active tab',
+            'URL to navigate to and capture console from. If not provided, uses the current tab of this MCP session',
         },
         tabId: {
           type: 'number',
-          description: 'Target an existing tab by ID (default: active tab).',
+          description:
+            'Target an existing tab by ID (default: the current tab of this MCP session).',
         },
         windowId: {
           type: 'number',
@@ -1147,7 +1157,10 @@ export const TOOL_SCHEMAS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'Target tab ID (default: active tab)' },
+        tabId: {
+          type: 'number',
+          description: 'Target tab ID (default: the current tab of this MCP session)',
+        },
         windowId: {
           type: 'number',
           description: 'Target window ID to pick active tab when tabId is omitted',

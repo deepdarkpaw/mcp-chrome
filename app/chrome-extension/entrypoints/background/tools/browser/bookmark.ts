@@ -20,6 +20,8 @@ interface BookmarkAddToolParams {
   title?: string; // Bookmark title, if not provided use page title
   parentId?: string; // Parent folder ID or path string (like "Work/Projects"), if not provided add to "Bookmarks Bar" folder
   createFolder?: boolean; // Whether to automatically create parent folder if it doesn't exist
+  /** Injected by the session dispatcher: tab whose URL/title is bookmarked when no url is given. */
+  tabId?: number;
 }
 
 /**
@@ -376,16 +378,23 @@ class BookmarkAddTool extends BaseBrowserToolExecutor {
       let bookmarkTitle = title;
 
       if (!bookmarkUrl) {
-        // Get current active tab
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (!tabs[0] || !tabs[0].url) {
+        // Explicit tab (session mode) wins, otherwise the current active tab.
+        const explicitTab = await this.tryGetTab(args.tabId);
+        if (typeof args.tabId === 'number' && !explicitTab) {
+          return createErrorResponse(`Tab not found: ${args.tabId}`);
+        }
+        const tabs = explicitTab
+          ? null
+          : await chrome.tabs.query({ active: true, currentWindow: true });
+        const sourceTab = explicitTab ?? tabs?.[0];
+        if (!sourceTab || !sourceTab.url) {
           // tab.url might be undefined (e.g., chrome:// pages)
           return createErrorResponse('No active tab with valid URL found, and no URL provided');
         }
 
-        bookmarkUrl = tabs[0].url;
+        bookmarkUrl = sourceTab.url;
         if (!bookmarkTitle) {
-          bookmarkTitle = tabs[0].title || bookmarkUrl; // If tab title is empty, use URL as title
+          bookmarkTitle = sourceTab.title || bookmarkUrl; // If tab title is empty, use URL as title
         }
       }
 
