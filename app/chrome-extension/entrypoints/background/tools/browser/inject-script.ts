@@ -2,6 +2,7 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { ExecutionWorld } from '@/common/constants';
+import type { ToolExecutionContext } from '../../browser-session/types';
 
 interface InjectScriptParam {
   url?: string;
@@ -23,7 +24,10 @@ interface SendCommandToInjectScriptToolParam {
 const injectedTabs = new Map();
 class InjectScriptTool extends BaseBrowserToolExecutor {
   name = TOOL_NAMES.BROWSER.INJECT_SCRIPT;
-  async execute(args: InjectScriptParam & ScriptConfig): Promise<ToolResult> {
+  async execute(
+    args: InjectScriptParam & ScriptConfig,
+    execCtx?: ToolExecutionContext,
+  ): Promise<ToolResult> {
     try {
       const { url, type, jsScript, tabId, windowId, background } = args;
       let tab: chrome.tabs.Tab | undefined;
@@ -39,8 +43,9 @@ class InjectScriptTool extends BaseBrowserToolExecutor {
         console.log(`Checking if URL is already open: ${url}`);
         const allTabs = await chrome.tabs.query({});
 
-        // Find tab with matching URL
+        // Find tab with matching URL (session mode: own or unowned tabs only)
         const matchingTabs = allTabs.filter((t) => {
+          if (execCtx && typeof t.id === 'number' && !execCtx.isTabAvailable(t.id)) return false;
           // Normalize URLs for comparison (remove trailing slashes)
           const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
           const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
@@ -50,6 +55,7 @@ class InjectScriptTool extends BaseBrowserToolExecutor {
         if (matchingTabs.length > 0) {
           // Use existing tab
           tab = matchingTabs[0];
+          await execCtx?.onTabUsed?.(tab);
           console.log(`Found existing tab with URL: ${url}, tab ID: ${tab.id}`);
         } else {
           // Create new tab with the URL
@@ -59,6 +65,7 @@ class InjectScriptTool extends BaseBrowserToolExecutor {
             active: background === true ? false : true,
             windowId,
           });
+          await execCtx?.onTabCreated?.(tab);
 
           // Wait for page to load
           console.log('Waiting for page to load...');

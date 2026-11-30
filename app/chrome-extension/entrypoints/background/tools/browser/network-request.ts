@@ -11,6 +11,8 @@ interface NetworkRequestToolParams {
   headers?: Record<string, string>; // User-provided headers
   body?: any; // User-provided body
   timeout?: number; // Timeout for the network request itself
+  /** Injected by the session dispatcher: tab whose cookies/context are used to send the request. */
+  tabId?: number;
   // Optional multipart/form-data descriptor. When provided, overrides body and lets the helper build FormData.
   // Shape: { fields?: Record<string, string|number|boolean>, files?: Array<{ name: string, fileUrl?: string, filePath?: string, base64Data?: string, filename?: string, contentType?: string }> }
   // Or a compact array: [ [name, fileSpec, filename?], ... ] where fileSpec can be 'url:...', 'file:/abs/path', 'base64:...'
@@ -39,11 +41,20 @@ class NetworkRequestTool extends BaseBrowserToolExecutor {
     }
 
     try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tabs[0]?.id) {
-        return createErrorResponse('No active tab found or tab has no ID.');
+      // The request borrows the browser context (cookies) of a tab: explicit tab first, then the
+      // active tab (legacy behaviour).
+      const explicitTab = await this.tryGetTab(args.tabId);
+      const tabs = explicitTab
+        ? null
+        : await chrome.tabs.query({ active: true, currentWindow: true });
+      const activeTabId = explicitTab?.id ?? tabs?.[0]?.id;
+      if (typeof activeTabId !== 'number') {
+        return createErrorResponse(
+          typeof args.tabId === 'number'
+            ? `Tab not found: ${args.tabId}`
+            : 'No active tab found or tab has no ID.',
+        );
       }
-      const activeTabId = tabs[0].id;
 
       // Ensure content script is available in the target tab
       await this.injectContentScript(activeTabId, ['inject-scripts/network-helper.js']);

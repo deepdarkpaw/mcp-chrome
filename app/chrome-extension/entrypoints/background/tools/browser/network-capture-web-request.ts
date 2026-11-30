@@ -2,6 +2,7 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { LIMITS, NETWORK_FILTERS } from '@/common/constants';
+import type { ToolExecutionContext } from '../../browser-session/types';
 
 // Static resource file extensions
 const STATIC_RESOURCE_EXTENSIONS = [
@@ -50,6 +51,7 @@ interface NetworkCaptureStartToolParams {
   maxCaptureTime?: number; // Maximum capture time (milliseconds)
   inactivityTimeout?: number; // Inactivity timeout (milliseconds)
   includeStatic?: boolean; // Whether to include static resources
+  tabId?: number; // Injected by the session dispatcher / explicit target tab
 }
 
 interface NetworkRequestInfo {
@@ -786,7 +788,10 @@ class NetworkCaptureStartTool extends BaseBrowserToolExecutor {
     return specificHeaders;
   }
 
-  async execute(args: NetworkCaptureStartToolParams): Promise<ToolResult> {
+  async execute(
+    args: NetworkCaptureStartToolParams,
+    execCtx?: ToolExecutionContext,
+  ): Promise<ToolResult> {
     const {
       url: targetUrl,
       maxCaptureTime = 3 * 60 * 1000, // Default 3 minutes
@@ -799,19 +804,32 @@ class NetworkCaptureStartTool extends BaseBrowserToolExecutor {
     try {
       // Get current tab or create new tab
       let tabToOperateOn: chrome.tabs.Tab;
+      const explicitTab = await this.tryGetTab(args.tabId);
 
-      if (targetUrl) {
-        // Find tabs matching the URL
+      if (explicitTab) {
+        tabToOperateOn = explicitTab;
+      } else if (typeof args.tabId === 'number' && !targetUrl) {
+        return createErrorResponse(`Tab not found: ${args.tabId}`);
+      } else if (targetUrl) {
+        // Find tabs matching the URL. Session mode may only reuse a tab it owns (or an unowned
+        // one); another session's tab is left alone and a new tab is opened instead.
         const matchingTabs = await chrome.tabs.query({ url: targetUrl });
+        const reusableTabs = execCtx
+          ? matchingTabs.filter(
+              (tab) => typeof tab.id !== 'number' || execCtx.isTabAvailable(tab.id),
+            )
+          : matchingTabs;
 
-        if (matchingTabs.length > 0) {
+        if (reusableTabs.length > 0) {
           // Use existing tab
-          tabToOperateOn = matchingTabs[0];
+          tabToOperateOn = reusableTabs[0];
+          await execCtx?.onTabUsed?.(tabToOperateOn);
           console.log(`NetworkCaptureV2: Found existing tab with URL: ${targetUrl}`);
         } else {
           // Create new tab
           console.log(`NetworkCaptureV2: Creating new tab with URL: ${targetUrl}`);
           tabToOperateOn = await chrome.tabs.create({ url: targetUrl, active: true });
+          await execCtx?.onTabCreated?.(tabToOperateOn);
 
           // Wait for page to load
           await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -884,7 +902,7 @@ class NetworkCaptureStopTool extends BaseBrowserToolExecutor {
     NetworkCaptureStopTool.instance = this;
   }
 
-  async execute(): Promise<ToolResult> {
+  async execute(args?: { tabId?: number }): Promise<ToolResult> {
     console.log(`NetworkCaptureStopTool: Executing`);
 
     try {
@@ -904,9 +922,13 @@ class NetworkCaptureStopTool extends BaseBrowserToolExecutor {
         return createErrorResponse('No active network captures found in any tab.');
       }
 
-      // Get current active tab
+      // Explicit tab (session mode) first, then the current active tab
+      const explicitTabId =
+        typeof args?.tabId === 'number' && startTool.captureData.has(args.tabId)
+          ? args.tabId
+          : undefined;
       const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      const activeTabId = activeTabs[0]?.id;
+      const activeTabId = explicitTabId ?? activeTabs[0]?.id;
 
       // Determine the primary tab to stop
       let primaryTabId: number;

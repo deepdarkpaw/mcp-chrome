@@ -3,6 +3,7 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { networkCaptureStartTool, networkCaptureStopTool } from './network-capture-web-request';
 import { networkDebuggerStartTool, networkDebuggerStopTool } from './network-capture-debugger';
+import type { ToolExecutionContext } from '../../browser-session/types';
 
 type NetworkCaptureBackend = 'webRequest' | 'debugger';
 
@@ -13,6 +14,8 @@ interface NetworkCaptureToolParams {
   maxCaptureTime?: number;
   inactivityTimeout?: number;
   includeStatic?: boolean;
+  /** Injected by the session dispatcher (target tab); absent for legacy callers. */
+  tabId?: number;
 }
 
 /**
@@ -72,7 +75,10 @@ function isWebRequestCaptureActive(): boolean {
 class NetworkCaptureTool extends BaseBrowserToolExecutor {
   name = TOOL_NAMES.BROWSER.NETWORK_CAPTURE;
 
-  async execute(args: NetworkCaptureToolParams): Promise<ToolResult> {
+  async execute(
+    args: NetworkCaptureToolParams,
+    execCtx?: ToolExecutionContext,
+  ): Promise<ToolResult> {
     const action = args?.action;
     if (action !== 'start' && action !== 'stop') {
       return createErrorResponse('Parameter [action] is required and must be one of: start, stop');
@@ -83,7 +89,7 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
     const webActive = isWebRequestCaptureActive();
 
     if (action === 'start') {
-      return this.handleStart(args, wantBody, debuggerActive, webActive);
+      return this.handleStart(args, wantBody, debuggerActive, webActive, execCtx);
     }
 
     return this.handleStop(args, debuggerActive, webActive);
@@ -94,6 +100,7 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
     wantBody: boolean,
     debuggerActive: boolean,
     webActive: boolean,
+    execCtx?: ToolExecutionContext,
   ): Promise<ToolResult> {
     // Prevent any capture conflict (cross-mode or same-mode)
     if (debuggerActive || webActive) {
@@ -106,12 +113,16 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
     const delegate = wantBody ? networkDebuggerStartTool : networkCaptureStartTool;
     const backend: NetworkCaptureBackend = wantBody ? 'debugger' : 'webRequest';
 
-    const result = await delegate.execute({
-      url: args.url,
-      maxCaptureTime: args.maxCaptureTime,
-      inactivityTimeout: args.inactivityTimeout,
-      includeStatic: args.includeStatic,
-    });
+    const result = await delegate.execute(
+      {
+        url: args.url,
+        maxCaptureTime: args.maxCaptureTime,
+        inactivityTimeout: args.inactivityTimeout,
+        includeStatic: args.includeStatic,
+        tabId: args.tabId,
+      },
+      execCtx,
+    );
 
     return decorateJsonResult(result, { backend, needResponseBody: wantBody });
   }
@@ -146,7 +157,7 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
 
     const delegateStop =
       backendToStop === 'debugger' ? networkDebuggerStopTool : networkCaptureStopTool;
-    const result = await delegateStop.execute();
+    const result = await delegateStop.execute({ tabId: args.tabId });
 
     return decorateJsonResult(result, {
       backend: backendToStop,

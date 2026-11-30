@@ -2,6 +2,7 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
+import type { ToolExecutionContext } from '../../browser-session/types';
 
 interface WebFetcherToolParams {
   htmlContent?: boolean; // get the visible HTML content of the current page. default: false
@@ -19,7 +20,7 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
   /**
    * Execute web fetcher operation
    */
-  async execute(args: WebFetcherToolParams): Promise<ToolResult> {
+  async execute(args: WebFetcherToolParams, execCtx?: ToolExecutionContext): Promise<ToolResult> {
     // Handle mutually exclusive parameters: if htmlContent is true, textContent is forced to false
     const htmlContent = args.htmlContent === true;
     const textContent = htmlContent ? false : args.textContent !== false; // Default is true, unless htmlContent is true or textContent is explicitly set to false
@@ -47,8 +48,10 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         console.log(`Checking if URL is already open: ${url}`);
         const allTabs = await chrome.tabs.query({});
 
-        // Find tab with matching URL
+        // Find tab with matching URL. Session mode may only reuse a tab it owns (or an unowned
+        // one); another session's tab is left untouched and a new tab is opened instead.
         const matchingTabs = allTabs.filter((t) => {
+          if (execCtx && typeof t.id === 'number' && !execCtx.isTabAvailable(t.id)) return false;
           // Normalize URLs for comparison (remove trailing slashes)
           const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
           const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
@@ -59,10 +62,12 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
           // Use existing tab
           tab = matchingTabs[0];
           console.log(`Found existing tab with URL: ${url}, tab ID: ${tab.id}`);
+          await execCtx?.onTabUsed?.(tab);
         } else {
           // Create new tab with the URL
           console.log(`No existing tab found with URL: ${url}, creating new tab`);
           tab = await chrome.tabs.create({ url, active: background ? false : true });
+          await execCtx?.onTabCreated?.(tab);
 
           // Wait for page to load
           console.log('Waiting for page to load...');

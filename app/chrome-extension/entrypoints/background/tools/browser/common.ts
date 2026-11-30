@@ -2,6 +2,7 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
+import type { ToolExecutionContext } from '../../browser-session/types';
 
 // Default window dimensions
 const DEFAULT_WINDOW_WIDTH = 1280;
@@ -38,7 +39,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
     }
   }
 
-  async execute(args: NavigateToolParams): Promise<ToolResult> {
+  async execute(args: NavigateToolParams, execCtx?: ToolExecutionContext): Promise<ToolResult> {
     const {
       newWindow = false,
       width,
@@ -69,6 +70,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
         // Get updated tab information
         const updatedTab = await chrome.tabs.get(targetTab.id);
+        await execCtx?.onTabUsed?.(updatedTab);
 
         // Trigger auto-capture on refresh
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -118,6 +120,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         }
 
         const updatedTab = await chrome.tabs.get(targetTab.id);
+        await execCtx?.onTabUsed?.(updatedTab);
 
         // Trigger auto-capture on history navigation
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -251,7 +254,14 @@ class NavigateTool extends BaseBrowserToolExecutor {
       };
 
       const explicitTab = await this.tryGetTab(tabId);
-      const existingTab = explicitTab || pickBestMatch(url, candidateTabs);
+      // Session mode: only reuse a tab this session owns (or that nobody owns). Another session's
+      // tab is never hijacked; a new tab is opened instead.
+      const reusableTabs = execCtx
+        ? candidateTabs.filter(
+            (tab) => typeof tab.id !== 'number' || execCtx.isTabAvailable(tab.id),
+          )
+        : candidateTabs;
+      const existingTab = explicitTab || pickBestMatch(url, reusableTabs);
       if (existingTab?.id !== undefined) {
         console.log(
           `URL already open in Tab ID: ${existingTab.id}, Window ID: ${existingTab.windowId}`,
@@ -265,6 +275,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
           activate: background !== true,
           focusWindow: background !== true,
         });
+        await execCtx?.onTabUsed?.(existingTab);
 
         console.log(`Activated existing Tab ID: ${existingTab.id}`);
         // Get updated tab information and return it
@@ -310,6 +321,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
           // Trigger auto-capture if the new window has a tab
           const firstTab = newWindow.tabs?.[0];
           if (firstTab?.id) {
+            await execCtx?.onTabCreated?.(firstTab);
             await this.triggerAutoCapture(firstTab.id, firstTab.url);
           }
 
@@ -352,6 +364,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
             windowId: targetWindow.id,
             active: background === true ? false : true,
           });
+          await execCtx?.onTabCreated?.(newTab);
           if (background !== true) {
             await chrome.windows.update(targetWindow.id, { focused: true });
           }
@@ -398,6 +411,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
             // Trigger auto-capture if fallback window has a tab
             const firstTab = fallbackWindow.tabs?.[0];
             if (firstTab?.id) {
+              await execCtx?.onTabCreated?.(firstTab);
               await this.triggerAutoCapture(firstTab.id, firstTab.url);
             }
 
@@ -452,7 +466,7 @@ interface CloseTabsToolParams {
 class CloseTabsTool extends BaseBrowserToolExecutor {
   name = TOOL_NAMES.BROWSER.CLOSE_TABS;
 
-  async execute(args: CloseTabsToolParams): Promise<ToolResult> {
+  async execute(args: CloseTabsToolParams, execCtx?: ToolExecutionContext): Promise<ToolResult> {
     const { tabIds, url } = args;
     let urlPattern = url;
     console.log(`Attempting to close tabs with options:`, args);
@@ -506,12 +520,29 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         }
 
         console.log(`Found ${tabs.length} tabs with URL pattern: ${urlPattern}`);
-        const tabIdsToClose = tabs
+
+        // Session mode: never close a tab another session is driving. They are reported back
+        // instead of silently disappearing from the result.
+        const skippedOwnedByOther: number[] = [];
+        const closableTabs = tabs.filter((tab) => {
+          if (typeof tab.id !== 'number') return false;
+          if (execCtx && !execCtx.isTabAvailable(tab.id)) {
+            skippedOwnedByOther.push(tab.id);
+            return false;
+          }
+          return true;
+        });
+
+        const tabIdsToClose = closableTabs
           .map((tab) => tab.id)
           .filter((id): id is number => id !== undefined);
 
         if (tabIdsToClose.length === 0) {
-          return createErrorResponse('Found tabs but could not get their IDs');
+          return createErrorResponse(
+            skippedOwnedByOther.length > 0
+              ? `Tabs matching ${urlPattern} belong to other MCP sessions: ${skippedOwnedByOther.join(', ')}`
+              : 'Found tabs but could not get their IDs',
+          );
         }
 
         await chrome.tabs.remove(tabIdsToClose);
@@ -525,6 +556,9 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
                 message: `Closed ${tabIdsToClose.length} tabs with URL: ${url}`,
                 closedCount: tabIdsToClose.length,
                 closedTabIds: tabIdsToClose,
+                ...(skippedOwnedByOther.length > 0
+                  ? { skippedOwnedByOtherSessions: skippedOwnedByOther }
+                  : {}),
               }),
             },
           ],
