@@ -11,6 +11,60 @@ interface PendingRequest {
   timeoutId: NodeJS.Timeout;
 }
 
+/** Optional knobs for `sendRequestToExtensionAndWait`. */
+export interface ExtensionRequestOptions {
+  /** Aborting this signal drops the pending request immediately (client cancel / session close). */
+  signal?: AbortSignal;
+  /** Called right before rejecting on timeout, e.g. to send `cancel_tool_call(reason=timeout)`. */
+  onTimeout?: () => void;
+}
+
+/** Error code carried by cancellations coming from an `abort` signal. */
+export const EXTENSION_REQUEST_CANCELLED = 'EXTENSION_REQUEST_CANCELLED';
+
+/** Error code carried by extension request timeouts. */
+export const EXTENSION_REQUEST_TIMEOUT = 'EXTENSION_REQUEST_TIMEOUT';
+
+/** Error raised when a pending extension request was cancelled through its AbortSignal. */
+export class ExtensionRequestCancelledError extends Error {
+  public readonly code = EXTENSION_REQUEST_CANCELLED;
+
+  constructor(message = 'Request to extension was cancelled') {
+    super(message);
+    this.name = 'ExtensionRequestCancelledError';
+  }
+}
+
+/** Error raised when the extension did not answer within the timeout. */
+export class ExtensionRequestTimeoutError extends Error {
+  public readonly code = EXTENSION_REQUEST_TIMEOUT;
+
+  constructor(message = 'Request to extension timed out') {
+    super(message);
+    this.name = 'ExtensionRequestTimeoutError';
+  }
+}
+
+/** Type guard for cancellation errors (client cancel / session closed). */
+export function isExtensionRequestCancelledError(error: unknown): boolean {
+  return (
+    error instanceof ExtensionRequestCancelledError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === EXTENSION_REQUEST_CANCELLED)
+  );
+}
+
+/** Type guard for timeout errors. */
+export function isExtensionRequestTimeoutError(error: unknown): boolean {
+  return (
+    error instanceof ExtensionRequestTimeoutError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === EXTENSION_REQUEST_TIMEOUT)
+  );
+}
+
 export class NativeMessagingHost {
   private associatedServer: Server | null = null;
   private pendingRequests: Map<string, PendingRequest> = new Map();
@@ -185,26 +239,77 @@ export class NativeMessagingHost {
   }
 
   /**
-   * Send request to Chrome and wait for response
+   * Send request to Chrome and wait for response.
+   *
+   * The optional `opts.signal` lets the caller abandon the request (MCP `notifications/cancelled`
+   * or a session close): it rejects immediately and removes the pending entry so a late extension
+   * reply is ignored. `opts.onTimeout` runs before the timeout rejection so the caller can tell the
+   * extension to release its locks (`cancel_tool_call` reason `timeout`).
+   *
    * @param messagePayload Data to send to Chrome
+   * @param messageType Request type understood by the extension (default 'request_data')
    * @param timeoutMs Timeout for waiting response (milliseconds)
+   * @param opts Optional abort signal / timeout callback (existing callers stay compatible)
    * @returns Promise, resolves to Chrome's returned payload on success, rejects on failure
    */
   public sendRequestToExtensionAndWait(
     messagePayload: any,
     messageType: string = 'request_data',
     timeoutMs: number = TIMEOUTS.DEFAULT_REQUEST_TIMEOUT,
+    opts: ExtensionRequestOptions = {},
   ): Promise<any> {
+    const { signal, onTimeout } = opts;
+
+    if (signal?.aborted) {
+      return Promise.reject(new ExtensionRequestCancelledError('Request cancelled before sending'));
+    }
+
     return new Promise((resolve, reject) => {
       const requestId = uuidv4(); // Generate unique request ID
+      let settled = false;
+
+      const cleanup = () => {
+        clearTimeout(timeoutId);
+        this.pendingRequests.delete(requestId);
+        signal?.removeEventListener('abort', onAbort);
+      };
+
+      const settleResolve = (value: any) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+
+      const settleReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      const onAbort = () => {
+        settleReject(new ExtensionRequestCancelledError(`Request cancelled (${messageType})`));
+      };
 
       const timeoutId = setTimeout(() => {
-        this.pendingRequests.delete(requestId); // Remove from Map after timeout
-        reject(new Error(`Request timed out after ${timeoutMs}ms`));
+        if (settled) return;
+        try {
+          onTimeout?.();
+        } catch {
+          // a failing onTimeout callback must not swallow the timeout rejection
+        }
+        settleReject(new ExtensionRequestTimeoutError(`Request timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       // Store request's resolve/reject functions and timeout ID
-      this.pendingRequests.set(requestId, { resolve, reject, timeoutId });
+      this.pendingRequests.set(requestId, {
+        resolve: settleResolve,
+        reject: settleReject,
+        timeoutId,
+      });
 
       // Send message with requestId to Chrome
       this.sendMessage({

@@ -36,7 +36,58 @@ export const HTTP_STATUS = {
   BAD_REQUEST: 400,
   NOT_FOUND: 404,
   INTERNAL_SERVER_ERROR: 500,
+  SERVICE_UNAVAILABLE: 503,
   GATEWAY_TIMEOUT: 504,
+} as const;
+
+// ============================================================
+// MCP Session Registry Configuration
+// ============================================================
+
+/**
+ * Bounded-memory settings for the per-session MCP server registry
+ * (see `src/mcp/session-registry.ts` and ARD §4.2).
+ */
+export const MCP_SESSION_CONFIG = {
+  /** Maximum number of concurrent MCP sessions kept in memory. */
+  MAX_SESSIONS: 64,
+  /** A session without any activity for this long is closed (idle_timeout). */
+  IDLE_TTL_MS: 12 * 60 * 60 * 1000,
+  /** How often idle sessions are swept. */
+  SWEEP_INTERVAL_MS: 60 * 1000,
+  /** Timeout for a tools/call forwarded to the Chrome extension. */
+  TOOL_CALL_TIMEOUT_MS: 120 * 1000,
+  /** Timeout for auxiliary extension requests (flow listing, etc). */
+  FLOW_LIST_TIMEOUT_MS: 20 * 1000,
+} as const;
+
+/**
+ * JSON-RPC error bodies returned by the HTTP layer for session problems.
+ * `-32001` is used for unknown/expired sessions: per MCP spec the client should
+ * drop its session and send a fresh `initialize`.
+ */
+export const MCP_JSONRPC_ERRORS = {
+  SESSION_NOT_FOUND: { code: -32001, message: 'Session not found' },
+  SERVER_AT_CAPACITY: { code: -32000, message: 'Too many active MCP sessions' },
+} as const;
+
+// ============================================================
+// Logging Configuration
+// ============================================================
+
+/**
+ * Structured file logging settings. The native host must never write to stdout:
+ * stdout is the native messaging channel to the Chrome extension.
+ */
+export const LOG_CONFIG = {
+  /** Directory (relative to the compiled `dist/` root) holding log files. */
+  DIRECTORY: 'logs',
+  /** Log file name inside LOG_CONFIG.DIRECTORY. */
+  FILE_NAME: 'native-host.log',
+  /** When the log file exceeds this size at startup it is truncated. */
+  MAX_FILE_BYTES: 5 * 1024 * 1024,
+  /** Default pino level. */
+  LEVEL: 'info',
 } as const;
 
 // Error messages
