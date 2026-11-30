@@ -23,8 +23,10 @@
  * // Toggle visibility
  * controller.toggle();
  *
- * // Cleanup on unload
- * controller.dispose();
+ * // Release resources when the content script context is invalidated
+ * // (extension reload/update). Do not use `unload`: it is blocked by
+ * // Permissions Policy and page teardown already frees everything.
+ * ctx.onInvalidated(() => controller.dispose());
  * ```
  */
 
@@ -96,8 +98,8 @@ const LOG_PREFIX = '[QuickPanelController]';
  *   }
  * });
  *
- * // Cleanup on extension unload
- * window.addEventListener('unload', () => {
+ * // Release resources when the content script context is invalidated
+ * ctx.onInvalidated(() => {
  *   quickPanel.dispose();
  * });
  * ```

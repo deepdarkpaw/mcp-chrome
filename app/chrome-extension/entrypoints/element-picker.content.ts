@@ -58,7 +58,7 @@ export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_idle',
 
-  main() {
+  main(ctx) {
     // Only mount UI in the top frame
     if (window.top !== window) return;
 
@@ -194,8 +194,10 @@ export default defineContentScript({
     // Register message listener
     chrome.runtime.onMessage.addListener(handleMessage);
 
-    // Cleanup on page unload
-    window.addEventListener('unload', () => {
+    // Cleanup when this content script context is invalidated (extension reload/update or a newer
+    // instance of this script taking over). Page unload needs no cleanup: the whole JS world of the
+    // document is destroyed with it, and `unload` listeners are blocked by Permissions Policy.
+    ctx.onInvalidated(() => {
       chrome.runtime.onMessage.removeListener(handleMessage);
       controller?.dispose();
       controller = null;

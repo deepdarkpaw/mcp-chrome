@@ -47,6 +47,31 @@ export default defineConfig([
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': 'off',
       'no-empty': 'off',
+      // Chrome no longer allows the `unload` event: it is rejected by Permissions Policy
+      // ("Permissions policy violation: unload is not allowed in this document.") so the handler
+      // never runs, and merely registering it keeps the page out of the back/forward cache.
+      // Content scripts use ctx.onInvalidated(); pages use pagehide.
+      // `beforeunload` and `pagehide` stay allowed (inject-scripts rely on them).
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "CallExpression[callee.property.name='addEventListener'][arguments.0.value='unload']",
+          message:
+            "'unload' is blocked by Permissions Policy (it never fires and breaks bfcache). Use ctx.onInvalidated() in content scripts, pagehide in pages.",
+        },
+        {
+          selector:
+            "CallExpression[callee.property.name='addEventListener'][arguments.0.quasis.0.value.cooked='unload']",
+          message:
+            "'unload' is blocked by Permissions Policy (it never fires and breaks bfcache). Use ctx.onInvalidated() in content scripts, pagehide in pages.",
+        },
+        {
+          selector: "AssignmentExpression[left.property.name='onunload']",
+          message:
+            "'unload' is blocked by Permissions Policy (it never fires and breaks bfcache). Use ctx.onInvalidated() in content scripts, pagehide in pages.",
+        },
+      ],
     },
   },
   pluginVue.configs['flat/essential'],
