@@ -296,8 +296,11 @@ export class Server {
           { evt: 'sse_session_failed', error: (error as Error).message },
           'failed to open SSE MCP session',
         );
-        if (!reply.sent) {
+        if (!reply.raw.headersSent && !reply.sent) {
           reply.code(HTTP_STATUS.INTERNAL_SERVER_ERROR).send(ERROR_MESSAGES.INTERNAL_SERVER_ERROR);
+        } else if (!reply.raw.writableEnded) {
+          // closing the stream triggers the 'close' handler that closes the registration
+          reply.raw.end();
         }
       }
     });
