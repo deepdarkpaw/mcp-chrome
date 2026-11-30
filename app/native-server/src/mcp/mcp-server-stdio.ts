@@ -14,6 +14,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getNativeLogger } from '../util/logger';
 
 let stdioMcpServer: Server | null = null;
 let mcpClient: Client | null = null;
@@ -52,26 +53,65 @@ export const getStdioMcpServer = () => {
   return stdioMcpServer;
 };
 
-export const ensureMcpClient = async () => {
-  try {
-    if (mcpClient) {
-      const pingResult = await mcpClient.ping();
-      if (pingResult) {
-        return mcpClient;
-      }
-    }
+export const ensureMcpClient = async (options: { forceReconnect?: boolean } = {}) => {
+  const { forceReconnect = false } = options;
 
+  if (mcpClient && !forceReconnect) {
+    try {
+      await mcpClient.ping();
+      return mcpClient;
+    } catch (error) {
+      // The native host may have answered 404 for our session (session evicted / server restarted):
+      // drop the dead client and reconnect below.
+      getNativeLogger().warn(
+        { evt: 'stdio_proxy_client_stale', error: (error as Error).message },
+        'stdio proxy MCP client is stale, reconnecting',
+      );
+      await disposeMcpClient();
+    }
+  } else if (mcpClient) {
+    await disposeMcpClient();
+  }
+
+  try {
     const config = loadConfig();
-    mcpClient = new Client({ name: 'Mcp Chrome Proxy', version: '1.0.0' }, { capabilities: {} });
+    const client = new Client({ name: 'Mcp Chrome Proxy', version: '1.0.0' }, { capabilities: {} });
     const transport = new StreamableHTTPClientTransport(new URL(config.url), {});
-    await mcpClient.connect(transport);
+    await client.connect(transport);
+    mcpClient = client;
     return mcpClient;
   } catch (error) {
-    mcpClient?.close();
-    mcpClient = null;
-    console.error('Failed to connect to MCP server:', error);
+    getNativeLogger().error(
+      { evt: 'stdio_proxy_connect_failed', error: (error as Error).message },
+      'failed to connect stdio proxy to the local MCP server',
+    );
+    return undefined;
   }
 };
+
+/** Close and forget the current HTTP MCP client. */
+async function disposeMcpClient(): Promise<void> {
+  const current = mcpClient;
+  mcpClient = null;
+  if (!current) return;
+  try {
+    await current.close();
+  } catch {
+    // already dead: nothing to release
+  }
+}
+
+/** True when the failure means "our HTTP session is gone" and a reconnect should be attempted. */
+function isSessionLostError(error: any): boolean {
+  const message = String(error?.message ?? error ?? '').toLowerCase();
+  return (
+    message.includes('session not found') ||
+    message.includes('404') ||
+    message.includes('not connected') ||
+    message.includes('terminated') ||
+    message.includes('fetch failed')
+  );
+}
 
 export const setupTools = (server: Server) => {
   // List tools handler
@@ -91,16 +131,34 @@ export const setupTools = (server: Server) => {
 
 const handleToolCall = async (name: string, args: any): Promise<CallToolResult> => {
   try {
-    const client = await ensureMcpClient();
+    // Use a sane default of 2 minutes; the previous value mistakenly used 2*6*1000 (12s)
+    const DEFAULT_CALL_TIMEOUT_MS = 2 * 60 * 1000;
+
+    let client = await ensureMcpClient();
     if (!client) {
       throw new Error('Failed to connect to MCP server');
     }
-    // Use a sane default of 2 minutes; the previous value mistakenly used 2*6*1000 (12s)
-    const DEFAULT_CALL_TIMEOUT_MS = 2 * 60 * 1000;
-    const result = await client.callTool({ name, arguments: args }, undefined, {
-      timeout: DEFAULT_CALL_TIMEOUT_MS,
-    });
-    return result as CallToolResult;
+
+    try {
+      const result = await client.callTool({ name, arguments: args }, undefined, {
+        timeout: DEFAULT_CALL_TIMEOUT_MS,
+      });
+      return result as CallToolResult;
+    } catch (error) {
+      // The HTTP session can disappear (native host restarted, session evicted, client DELETE):
+      // reconnect once and retry so a long-lived stdio proxy keeps working.
+      if (!isSessionLostError(error)) throw error;
+      getNativeLogger().warn(
+        { evt: 'stdio_proxy_retry', tool: name, error: (error as Error).message },
+        'retry tool call after MCP session loss',
+      );
+      client = await ensureMcpClient({ forceReconnect: true });
+      if (!client) throw error;
+      const result = await client.callTool({ name, arguments: args }, undefined, {
+        timeout: DEFAULT_CALL_TIMEOUT_MS,
+      });
+      return result as CallToolResult;
+    }
   } catch (error: any) {
     return {
       content: [
